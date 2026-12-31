@@ -166,7 +166,7 @@ button{
 
 <div id="intro">
   宝宝，陪我看一会儿夜色吧
-  <small>轻触开启音乐 · 滑动环顾四周</small>
+  <small>轻触阅读来信 · 滑动环顾四周</small>
 </div>
 
 <div id="progress"></div>
@@ -2134,46 +2134,260 @@ function scheduleMusic(){
   }
 }
 
-async function setMusic(on){
-  clearInterval(musicTimer);
+// ================================================
+// 音乐自动播放系统
+// 微信、苹果、安卓浏览器兼容
+// ================================================
 
-  if(CONFIG.musicFile){
-    if(!song){
-      song=new Audio(CONFIG.musicFile);
-      song.loop=true;
-      song.volume=CONFIG.musicVolume;
+let musicStarting = false;
+let userMuted = false;
+let musicAttempt = 0;
+
+// 更新音乐按钮状态
+function updateMusicButton(){
+  $("music").classList.toggle("on", musicOn);
+
+  $("music").setAttribute(
+    "aria-label",
+    musicOn ? "暂停音乐" : "播放音乐"
+  );
+}
+
+// 提前加载音乐文件
+function prepareSong(){
+
+  if(!CONFIG.musicFile || song) return;
+
+  song = document.createElement("audio");
+
+  song.preload = "auto";
+  song.loop = true;
+  song.volume = CONFIG.musicVolume;
+
+  song.setAttribute("playsinline", "");
+  song.setAttribute("webkit-playsinline", "");
+
+  song.style.display = "none";
+
+  document.body.appendChild(song);
+
+  song.addEventListener("playing", ()=>{
+    musicOn = true;
+    updateMusicButton();
+  });
+
+  song.addEventListener("pause", ()=>{
+    musicOn = false;
+    updateMusicButton();
+  });
+
+  song.addEventListener("error", ()=>{
+    musicOn = false;
+    updateMusicButton();
+
+    console.warn(
+      "音乐加载失败，请检查音乐文件路径和格式",
+      song.error
+    );
+  });
+
+  song.src = CONFIG.musicFile;
+  song.load();
+}
+
+// 开启或关闭音乐
+async function setMusic(on, force = false){
+
+  if(!on){
+
+    musicAttempt++;
+    musicStarting = false;
+    musicOn = false;
+
+    clearInterval(musicTimer);
+
+    if(song){
+      song.pause();
     }
 
-    if(on)await song.play();
-    else song.pause();
-
-    musicOn=on;
-
-  }else{
-    prepareAudio();
-
-    if(on){
-      await audio.resume();
-      musicOn=true;
-      musicNext=audio.currentTime+.08;
-      scheduleMusic();
-      musicTimer=setInterval(scheduleMusic,180);
-    }else{
-      musicOn=false;
+    if(audio && audio.state === "running"){
       await audio.suspend();
     }
+
+    updateMusicButton();
+    return;
   }
 
-  $("music").classList.toggle("on",musicOn);
+  if(musicOn) return;
+
+  if(musicStarting && !force) return;
+
+  const attempt = ++musicAttempt;
+
+  musicStarting = true;
+
+  try{
+
+    if(CONFIG.musicFile){
+
+      prepareSong();
+
+      song.volume = CONFIG.musicVolume;
+
+      await song.play();
+
+      if(attempt !== musicAttempt) return;
+
+      musicOn = true;
+
+    }else{
+
+      // 没有音乐文件时，使用原有的原创钢琴配乐
+
+      prepareAudio();
+
+      await audio.resume();
+
+      if(attempt !== musicAttempt) return;
+
+      musicOn = audio.state === "running";
+
+      if(musicOn){
+
+        clearInterval(musicTimer);
+
+        musicNext = audio.currentTime + .08;
+
+        scheduleMusic();
+
+        musicTimer = setInterval(
+          scheduleMusic, 180
+        );
+      }
+    }
+
+    updateMusicButton();
+
+  }catch(error){
+
+    if(attempt !== musicAttempt) return;
+
+    musicOn = false;
+    updateMusicButton();
+
+    console.log(
+      "浏览器暂未允许自动播放，等待用户触摸屏幕",
+      error
+    );
+
+  }finally{
+
+    if(attempt === musicAttempt){
+      musicStarting = false;
+    }
+  }
 }
 
+// 手动点击音乐按钮
 function toggleMusic(){
-  setMusic(!musicOn).catch(()=>{
-    musicOn=false;
-    $("music").classList.remove("on");
-    $("music").title="音乐暂时无法播放";
-  });
+
+  if(musicOn){
+
+    userMuted = true;
+    setMusic(false);
+
+  }else{
+
+    userMuted = false;
+    setMusic(true, true);
+  }
 }
+
+// 自动尝试播放
+function autoPlayMusic(){
+
+  if(userMuted || musicOn) return;
+
+  setMusic(true);
+}
+
+// 用户第一次触摸、滑动或者点击时再次尝试
+function unlockMusic(event){
+
+  if(userMuted || musicOn) return;
+
+  // 避免与右上角的手动音乐按钮冲突
+  if(event.target.closest &&
+     event.target.closest("#music")){
+    return;
+  }
+
+  setMusic(true, true);
+}
+
+// 页面加载后提前准备音乐
+prepareSong();
+
+// 普通浏览器自动播放
+window.addEventListener(
+  "load",
+  autoPlayMusic,
+  {once:true}
+);
+
+// 微信内置浏览器自动播放
+document.addEventListener(
+  "WeixinJSBridgeReady",
+  ()=>{
+    if(!userMuted && !musicOn){
+      setMusic(true, true);
+    }
+  },
+  false
+);
+
+// 微信接口已经加载完成的情况
+if(typeof window.WeixinJSBridge !== "undefined"){
+  autoPlayMusic();
+}
+
+// 手机触摸解锁
+document.addEventListener(
+  "touchstart",
+  unlockMusic,
+  {passive:true}
+);
+
+// 鼠标和触控笔
+document.addEventListener(
+  "pointerdown",
+  unlockMusic,
+  {passive:true}
+);
+
+// 兼容部分旧版微信浏览器
+document.addEventListener(
+  "click",
+  unlockMusic
+);
+
+// 从微信聊天窗口重新回到网页时恢复音乐
+document.addEventListener(
+  "visibilitychange",
+  ()=>{
+    if(!document.hidden && !userMuted){
+
+      if(song && song.paused){
+        musicOn = false;
+      }
+
+      autoPlayMusic();
+    }
+  }
+);
+
+// 立即尝试播放
+autoPlayMusic();
 
 // ================================================
 // 18. 第一人称视角与触摸交互
@@ -2194,14 +2408,21 @@ let lookingBoy=false;
 const boyYaw=-Math.atan2(1.53,.87);
 
 function startExperience(){
-  if(started)return;
 
-  started=true;
+  if(started) return;
 
-  $("intro").style.opacity=0;
+  started = true;
+
+  $("intro").style.opacity = 0;
+
   $("controls").classList.add("show");
 
-  toggleMusic();
+  // 已经自动播放的音乐继续播放
+  // 如果自动播放失败，尝试在用户操作时播放
+
+  if(!musicOn && !userMuted){
+    setMusic(true, true);
+  }
 }
 
 function focusHome(){
@@ -2291,9 +2512,18 @@ canvas.addEventListener("lostpointercapture",()=>{
   dragging=false;
 });
 
-$("music").onclick=()=>{
-  if(!started)startExperience();
-  else toggleMusic();
+$("music").onclick = ()=>{
+
+  if(!started){
+
+    started = true;
+
+    $("intro").style.opacity = 0;
+
+    $("controls").classList.add("show");
+  }
+
+  toggleMusic();
 };
 
 $("home").onclick=focusHome;
